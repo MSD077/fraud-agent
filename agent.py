@@ -67,6 +67,8 @@ response = client.messages.create(
     model=MODEL, max_tokens=1000, tools=tools, messages=messages
 )
 
+evidence = []
+
 while response.stop_reason == "tool_use":
     messages.append({"role": "assistant", "content": response.content})
     results = []
@@ -90,11 +92,41 @@ while response.stop_reason == "tool_use":
                         "content": json.dumps(rows),
                     }
             )
+    calls = [b for b in response.content if b.type == "tool_use"]
+    evidence.extend(f"{b.name} {b.input} -> {r['content']}" for b, r in zip(calls, results))
     messages.append({"role": "user", "content": results})
     response = client.messages.create(
         model=MODEL, max_tokens=1000, tools=tools, messages=messages
     )
 
-for block in response.content:
-    if block.type == "text":
-        print(block.text)
+draft = "".join(b.text for b in response.content if b.type == "text")
+print("DRAFT:\n", draft)
+print("\nEVIDENCE:\n", "\n".join(evidence))
+
+review = client.messages.create(
+    model=MODEL,
+    max_tokens=2000,
+    system=(
+        "Domain rule: for online purchases, the city may be the merchant's, "
+        "General fraud knowledge is fine if worded as a risk signal, not as proof. "
+        "so it does not show where the cardholder was. "
+        "You are a reviewer. Check every factual claim and conclusion in the DRAFT "
+        "against the EVIDENCE only. List each one the evidence does not support, "
+        "with a one-line reason. If all are supported, reply with only: PASS"
+    ),
+    messages=[{"role": "user",
+               "content": f"DRAFT:\n{draft}\n\nEVIDENCE:\n" + "\n".join(evidence)}],
+)
+
+verdict = "".join(b.text for b in review.content if b.type == "text")
+print("\nREVIEWER:\n", verdict)
+
+if verdict.strip() != "PASS":
+    messages.append({"role": "assistant", "content": draft})
+    messages.append({"role": "user", "content":
+        f"A reviewer found these unsupported claims:\n{verdict}\n\n"
+        "Rewrite your answer using only what the evidence supports."})
+    fixed = client.messages.create(
+        model=MODEL, max_tokens=2000, tools=tools,
+        tool_choice={"type": "none"}, messages=messages)
+    print("\nFIXED:\n", "".join(b.text for b in fixed.content if b.type == "text"))
